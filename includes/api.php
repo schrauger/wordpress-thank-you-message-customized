@@ -388,7 +388,8 @@ function api_list_messages(\WP_REST_Request $request) {
             'id'           => $post->ID,
             'title'        => \get_the_title($post),
             'status'       => $post->post_status,
-            'date'         => \get_post_time('c', true, $post),
+            // get_post_time(..., true) is false for drafts, which have no GMT date yet.
+            'date'         => ($when = \get_post_datetime($post)) ? $when->format('c') : null,
             'token'        => $token,
             'page_url'     => '' !== $token ? page_url($token) : null,
             'external_ref' => '' !== $ref ? $ref : null,
