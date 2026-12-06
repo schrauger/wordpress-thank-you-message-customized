@@ -19,7 +19,10 @@ function register_api_routes() {
         'permission_callback' => __NAMESPACE__ . '\\can_use_api',
     ];
 
-    \register_rest_route(REST_NAMESPACE, '/messages', [$route('POST', 'api_create_message')]);
+    \register_rest_route(REST_NAMESPACE, '/messages', [
+        $route('POST', 'api_create_message'),
+        $route('GET', 'api_list_messages'),
+    ]);
     \register_rest_route(REST_NAMESPACE, '/messages/' . TOKEN_PATTERN, [
         $route('GET', 'api_get_message'),
         // POST as well as PATCH, because shared-host firewalls often block PATCH.
@@ -50,7 +53,7 @@ function message_response(int $post_id, bool $created, int $status): \WP_REST_Re
         'page_url' => page_url($token),
         'pdf_url'  => \is_wp_error($current) ? null : certificate_url($current),
         'created'  => $created,
-    ], $status);
+    ] + pangolin_response_fields($post_id), $status);
 }
 
 /** Puts optional content above the certificate link(s), as on legacy pages. */
@@ -90,6 +93,11 @@ function create_new_message(\WP_REST_Request $request, string $external_ref) {
         return bad_request('donor_pdf_missing', 'pdf is required.');
     }
 
+    $details = pangolin_params($request);
+    if (\is_wp_error($details)) {
+        return $details;
+    }
+
     $valid = validate_pdf($file);
     if (\is_wp_error($valid)) {
         return $valid;
@@ -117,6 +125,13 @@ function create_new_message(\WP_REST_Request $request, string $external_ref) {
     \update_post_meta($post_id, META_PDF_ATTACHMENT, $certificate['id']);
     \update_post_meta($post_id, META_PDF_REVISION, 1);
     \update_post_meta($post_id, META_EXTERNAL_REF, \wp_slash($external_ref));
+
+    $applied = apply_pangolin_details($post_id, $details[0], $details[1], $details[2]);
+    if (\is_wp_error($applied)) {
+        \wp_delete_attachment($certificate['id'], true);
+        \wp_delete_post($post_id, true);
+        return $applied;
+    }
 
     $content   = \wp_kses_post((string) $request->get_param('content'));
     $published = \wp_update_post(\wp_slash([
@@ -208,13 +223,31 @@ function api_update_message(\WP_REST_Request $request) {
             $content                 = \wp_kses_post((string) $request->get_param('content'));
             $changes['post_content'] = compose_body($content, links_to_preserve($post));
         }
-        if (!$changes) {
-            return bad_request('donor_nothing_to_update', 'Provide name or content.');
+        $details = pangolin_params($request);
+        if (\is_wp_error($details)) {
+            return $details;
+        }
+        $has_details = null !== $details[0] || null !== $details[1] || null !== $details[2];
+
+        if (!$changes && !$has_details) {
+            return bad_request('donor_nothing_to_update', 'Provide name, content, certificate_date, pangolin or pangolin_serial.');
         }
 
-        $updated = \wp_update_post(\wp_slash(['ID' => $post->ID] + $changes), true);
+        if ($changes) {
+            $updated = \wp_update_post(\wp_slash(['ID' => $post->ID] + $changes), true);
+            if (\is_wp_error($updated)) {
+                return $updated;
+            }
+        }
 
-        return \is_wp_error($updated) ? $updated : message_response($post->ID, false, 200);
+        if ($has_details) {
+            $applied = apply_pangolin_details($post->ID, $details[0], $details[1], $details[2]);
+            if (\is_wp_error($applied)) {
+                return $applied;
+            }
+        }
+
+        return message_response($post->ID, false, 200);
     });
 }
 
@@ -331,4 +364,41 @@ function reissue_certificate(\WP_Post $post, \WP_REST_Request $request) {
     \update_post_meta($post->ID, META_PDF_REVISION, $revision);
 
     return message_response($post->ID, false, 200);
+}
+
+/** Every message, oldest first, 100 a page, for reconciling with other records. */
+function api_list_messages(\WP_REST_Request $request) {
+    $page  = \max(1, (int) $request->get_param('page'));
+    $query = new \WP_Query([
+        'post_type'        => CPT_SLUG,
+        'post_status'      => \array_diff(\array_keys(\get_post_stati()), ['trash', 'auto-draft']),
+        'posts_per_page'   => 100,
+        'paged'            => $page,
+        'orderby'          => 'ID',
+        'order'            => 'ASC',
+        'no_found_rows'    => false,
+        'suppress_filters' => true,
+    ]);
+
+    $items = \array_map(static function (\WP_Post $post) {
+        $token = (string) \get_post_meta($post->ID, META_TOKEN, true);
+        $ref   = (string) \get_post_meta($post->ID, META_EXTERNAL_REF, true);
+
+        return [
+            'id'           => $post->ID,
+            'title'        => \get_the_title($post),
+            'status'       => $post->post_status,
+            // get_post_time(..., true) is false for drafts, which have no GMT date yet.
+            'date'         => ($when = \get_post_datetime($post)) ? $when->format('c') : null,
+            'token'        => $token,
+            'page_url'     => '' !== $token ? page_url($token) : null,
+            'external_ref' => '' !== $ref ? $ref : null,
+        ] + pangolin_response_fields($post->ID);
+    }, $query->posts);
+
+    $response = new \WP_REST_Response($items, 200);
+    $response->header('X-WP-Total', (string) $query->found_posts);
+    $response->header('X-WP-TotalPages', (string) $query->max_num_pages);
+
+    return $response;
 }
