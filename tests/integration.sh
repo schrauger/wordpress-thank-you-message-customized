@@ -853,13 +853,31 @@ t_pangolin() {
 	third="$(json_field id)"
 
 	assert_eq "NFC records are the URL, serial and date, in order" \
-		"URL|$WP_URL/thank-you?donorid=$first;Text|Serial number: 00009000;Text|Certificate date: 2026-12-05" \
+		"URL|$WP_URL/thank-you?donorid=$first;Text|Serial Number: 00009000;Text|Certificate Date: 2026-12-05" \
 		"$(wp_php "$id" "$first" <<'PHP'
 <?php
 $records = Schrauger\DonorThankYou\nfc_records((int) $args[0], Schrauger\DonorThankYou\page_url($args[1]));
 echo implode(';', array_map(static fn($r) => $r['type'] . '|' . $r['value'], $records));
 PHP
 )"
+
+	# Serials already written on tags by hand are recorded as they are.
+	create_message "Itest Known Serial" "$(next_ref)" --form-string "pangolin_serial=00009500" --form-string "certificate_date=2026-01-05"
+	assert_eq "a known serial is stored on create" "00009500" "$(json_field pangolin_serial)"
+	assert_eq "a known serial means a pangolin" "true" "$(json_field pangolin)"
+	assert_eq "a known serial above the next one moves the next one past it" "9501" "$(wp_cli option get donor_next_pangolin_serial)"
+	local known; known="$(json_field token)"
+	create_message "Itest Taken Serial" "$(next_ref)" --form-string "pangolin_serial=9500"
+	assert_eq "a serial in use elsewhere is refused" "409" "$STATUS"
+	http PATCH "$API/messages/$known" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":9500,"pangolin":true}'
+	assert_eq "repeating the same serial is fine" "200" "$STATUS"
+	http PATCH "$API/messages/$known" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":9501}'
+	assert_eq "a serial once given cannot be changed" "409" "$STATUS"
+	assert_eq "and stays as it was" "00009500" "$(wp_cli post meta get "$(wp_cli post list --post_type=donor_message --meta_key=_donor_token --meta_value="$known" --field=ID --post_status=any)" _donor_pangolin_serial | xargs printf '%08d')"
+	http PATCH "$API/messages/$second" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":"abc"}'
+	assert_eq "a serial that is not a number is refused" "400" "$STATUS"
+	http PATCH "$API/messages/$second" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":0}'
+	assert_eq "serial zero is refused" "400" "$STATUS"
 
 	http GET "$WP_URL/thank-you/?donorid=$first"
 	assert_no_match "the public page never shows the serial" "00009000" "$BODY"

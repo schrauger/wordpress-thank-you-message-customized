@@ -126,7 +126,7 @@ function create_new_message(\WP_REST_Request $request, string $external_ref) {
     \update_post_meta($post_id, META_PDF_REVISION, 1);
     \update_post_meta($post_id, META_EXTERNAL_REF, \wp_slash($external_ref));
 
-    $applied = apply_pangolin_details($post_id, $details[0], $details[1]);
+    $applied = apply_pangolin_details($post_id, $details[0], $details[1], $details[2]);
     if (\is_wp_error($applied)) {
         \wp_delete_attachment($certificate['id'], true);
         \wp_delete_post($post_id, true);
@@ -227,10 +227,10 @@ function api_update_message(\WP_REST_Request $request) {
         if (\is_wp_error($details)) {
             return $details;
         }
-        $has_details = null !== $details[0] || null !== $details[1];
+        $has_details = null !== $details[0] || null !== $details[1] || null !== $details[2];
 
         if (!$changes && !$has_details) {
-            return bad_request('donor_nothing_to_update', 'Provide name, content, certificate_date or pangolin.');
+            return bad_request('donor_nothing_to_update', 'Provide name, content, certificate_date, pangolin or pangolin_serial.');
         }
 
         if ($changes) {
@@ -241,7 +241,7 @@ function api_update_message(\WP_REST_Request $request) {
         }
 
         if ($has_details) {
-            $applied = apply_pangolin_details($post->ID, $details[0], $details[1]);
+            $applied = apply_pangolin_details($post->ID, $details[0], $details[1], $details[2]);
             if (\is_wp_error($applied)) {
                 return $applied;
             }

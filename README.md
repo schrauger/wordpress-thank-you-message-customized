@@ -21,7 +21,7 @@ Base path: `/wp-json/donor-thank-you/v1`
 | `POST /messages` | Create a Donor Message (multipart) |
 | `GET /messages?page=N` | List every Donor Message, 100 a page, oldest first |
 | `GET /messages/{token}` | Fetch one |
-| `PATCH` or `POST /messages/{token}` | Update `name`, `content`, `certificate_date` or `pangolin` |
+| `PATCH` or `POST /messages/{token}` | Update `name`, `content`, `certificate_date`, `pangolin` or `pangolin_serial` |
 | `POST /messages/{token}/pdf` | Reissue the Certificate (multipart) |
 
 `POST` is accepted for updates because some shared-host firewalls block `PATCH`. PHP only parses multipart bodies on `POST`, so send JSON with `PATCH`.
@@ -48,6 +48,7 @@ Keep the password in the API client's credential store. Apache must pass the `Au
 | `content` | No | HTML placed above the certificate link |
 | `certificate_date` | No | `YYYY-MM-DD`, shown in the editor's NFC records |
 | `pangolin` | No | `true` when the adoption comes with a 3D-printed pangolin; gives the message a serial number |
+| `pangolin_serial` | No | A serial already written on the pangolin's tag. Stored as given, implies `pangolin`, and refused with `409` if another message has it |
 
 ```sh
 curl -u 'donor-api:APPLICATION_PASSWORD' \
@@ -110,9 +111,9 @@ The new Certificate is named `<base>-<token>-r2.pdf`, then `-r3`, so browsers ca
 
 ### Pangolin serial numbers and the NFC tag
 
-A message gets a serial number the first time it is saved with a pangolin, through the API or the editor's **Has a 3D-printed pangolin** box. Serials come from **Donor Messages → Pangolin serials** (default 35, because 1 to 34 were written by hand), are never reused, and stay if the box is later cleared. Numbers already in use are skipped if the setting is lowered.
+A message gets a serial number the first time it is saved with a pangolin, through the API or the editor's **Has a 3D-printed pangolin** box. Serials come from **Donor Messages → Pangolin serials** (default 35, because 1 to 34 were written by hand), are never reused, and stay if the box is later cleared. Numbers already in use are skipped if the setting is lowered. A serial written by hand is recorded by sending `pangolin_serial`; a message's serial never changes once set, and recording one above the next serial moves the next serial past it.
 
-The editor's **Pangolin and NFC tag** box lists the three records for the pangolin's tag, with copy buttons: the page link (URL record), `Serial number: 00000035` and `Certificate date: 2026-12-05` (text records). None of this appears on the public page. NFC Tools cannot be opened with records already filled in, so they are copied across.
+The editor's **Pangolin and NFC tag** box lists the three records for the pangolin's tag, with copy buttons: the page link (URL record), `Serial Number: 00000035` and `Certificate Date: 2026-12-05` (text records), worded as on the tags written before. None of this appears on the public page. NFC Tools cannot be opened with records already filled in, so they are copied across.
 
 ### PDF rules
 
