@@ -3,7 +3,7 @@
 Plugin Name: Donor Thank You Message
 Plugin URI:  https://github.com/schrauger/wordpress-thank-you-message-customized
 Description: Adds personalized thank-you pages for donors via CPT and shortcodes.
-Version:     1.4.0
+Version:     1.5.0
 Author:      Stephen Schrauger
 Author URI:  https://schrauger.com
 Text Domain: donor-thank-you

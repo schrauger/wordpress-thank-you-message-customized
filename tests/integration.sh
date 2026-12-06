@@ -809,6 +809,28 @@ t_changed_links() {
 	assert_eq "a message with one untracked link reports it" "${L_URL[double]}" "$(json_field pdf_url)"
 }
 
+# Saves the editor's pangolin box as a user, as the post screen does. Prints any error notice.
+editor_save_serial() { # post_id user_login typed_serial
+	wp_php "$1" "$2" "$3" <<'PHP'
+<?php
+$id   = (int) $args[0];
+$user = get_user_by('login', $args[1]);
+wp_set_current_user($user->ID);
+$_POST = [
+	'donor_pangolin_nonce'   => wp_create_nonce('donor_pangolin_' . $id),
+	'donor_pangolin_serial'  => $args[2],
+	'donor_has_pangolin'     => '1',
+	'donor_certificate_date' => (string) get_post_meta($id, '_donor_certificate_date', true),
+];
+Schrauger\DonorThankYou\save_pangolin_meta_box($id);
+ob_start();
+Schrauger\DonorThankYou\pangolin_error_notice();
+echo ob_get_clean();
+PHP
+}
+
+serial_of() { wp_cli post meta get "$1" _donor_pangolin_serial; }
+
 t_pangolin() {
 	echo "certificate date, pangolin serial and NFC records"
 	api_users
@@ -870,6 +892,7 @@ PHP
 	create_message "Itest Blank Serial" "$(next_ref)" --form-string "pangolin_serial=" --form-string "pangolin=false"
 	assert_eq "a blank serial is treated as not given" "201" "$STATUS"
 	assert_eq "and gives none" "null" "$(json_field pangolin_serial)"
+	local blank; blank="$(json_field token)"
 	create_message "Itest Taken Serial" "$(next_ref)" --form-string "pangolin_serial=9500"
 	assert_eq "a serial in use elsewhere is refused" "409" "$STATUS"
 	http PATCH "$API/messages/$known" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":9500,"pangolin":true}'
@@ -877,6 +900,30 @@ PHP
 	http PATCH "$API/messages/$known" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":9501}'
 	assert_eq "a serial once given cannot be changed" "409" "$STATUS"
 	assert_eq "and stays as it was" "00009500" "$(wp_cli post meta get "$(wp_cli post list --post_type=donor_message --meta_key=_donor_token --meta_value="$known" --field=ID --post_status=any)" _donor_pangolin_serial | xargs printf '%08d')"
+	# An administrator may correct a serial in the editor; nobody else, and the API never.
+	local known_id; known_id="$(wp_cli post list --post_type=donor_message --meta_key=_donor_token --meta_value="$known" --field=ID --post_status=any)"
+	wp_cli user create itest_admin itest_admin@example.invalid --role=administrator --porcelain >/dev/null
+	editor_save_serial "$known_id" itest_editor 9600 >/dev/null
+	assert_eq "an editor cannot change a serial" "9500" "$(serial_of "$known_id")"
+	editor_save_serial "$known_id" itest_admin 9000 >/dev/null
+	assert_eq "an administrator cannot take a serial another message has" "9500" "$(serial_of "$known_id")"
+	local notice owner_id; notice="$(editor_save_serial "$known_id" itest_admin 9000)"
+	assert_match "and is told why" "belongs to another message" "$notice"
+	owner_id="$(wp_cli post list --post_type=donor_message --meta_key=_donor_pangolin_serial --meta_value=9000 --field=ID --post_status=any)"
+	assert_match "with a link to the message that has it" "post\.php\?post=$owner_id&(amp;|#038;)?action=edit" "$notice"
+	assert_match "and to that message's page" "thank-you/?\?donorid=$first" "$notice"
+	assert_match "a serial taken when first given also links its owner" "post\.php\?post=$owner_id" \
+		"$(editor_save_serial "$(wp_cli post list --post_type=donor_message --meta_key=_donor_token --meta_value="$blank" --field=ID --post_status=any)" itest_admin 9000)"
+	editor_save_serial "$known_id" itest_admin 9700 >/dev/null
+	assert_eq "an administrator can change a serial" "9700" "$(serial_of "$known_id")"
+	assert_eq "a changed serial above the next one moves the next one past it" "9701" "$(wp_cli option get donor_next_pangolin_serial)"
+	editor_save_serial "$known_id" itest_admin "" >/dev/null
+	assert_eq "a blank box leaves the serial as it is" "9700" "$(serial_of "$known_id")"
+	editor_save_serial "$known_id" itest_admin "00009700" >/dev/null
+	assert_eq "saving the same serial, padded, changes nothing" "9700" "$(serial_of "$known_id")"
+	create_message "Itest Freed Serial" "$(next_ref)" --form-string "pangolin_serial=9500"
+	assert_eq "the old serial is free for another message" "00009500" "$(json_field pangolin_serial)"
+
 	http PATCH "$API/messages/$second" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":"abc"}'
 	assert_eq "a serial that is not a number is refused" "400" "$STATUS"
 	http PATCH "$API/messages/$second" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":0}'
