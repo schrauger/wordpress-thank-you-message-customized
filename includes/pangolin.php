@@ -155,9 +155,13 @@ function pangolin_params(\WP_REST_Request $request) {
         $pangolin = \rest_sanitize_boolean($request->get_param('pangolin'));
     }
 
+    // Blank means not given, because form clients send every field.
     $serial = null;
+    $raw    = null;
     if ($request->has_param('pangolin_serial')) {
         $raw = \trim((string) $request->get_param('pangolin_serial'));
+    }
+    if (null !== $raw && '' !== $raw) {
         if (!\preg_match('/^\d{1,' . SERIAL_DIGITS . '}$/', $raw) || (int) $raw < 1) {
             return bad_request('donor_invalid_pangolin_serial', 'pangolin_serial must be a whole number from 1 to 99999999.');
         }

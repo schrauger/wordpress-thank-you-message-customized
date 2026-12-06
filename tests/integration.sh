@@ -867,6 +867,9 @@ PHP
 	assert_eq "a known serial means a pangolin" "true" "$(json_field pangolin)"
 	assert_eq "a known serial above the next one moves the next one past it" "9501" "$(wp_cli option get donor_next_pangolin_serial)"
 	local known; known="$(json_field token)"
+	create_message "Itest Blank Serial" "$(next_ref)" --form-string "pangolin_serial=" --form-string "pangolin=false"
+	assert_eq "a blank serial is treated as not given" "201" "$STATUS"
+	assert_eq "and gives none" "null" "$(json_field pangolin_serial)"
 	create_message "Itest Taken Serial" "$(next_ref)" --form-string "pangolin_serial=9500"
 	assert_eq "a serial in use elsewhere is refused" "409" "$STATUS"
 	http PATCH "$API/messages/$known" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":9500,"pangolin":true}'
