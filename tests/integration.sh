@@ -823,7 +823,9 @@ $_POST = [
 	'donor_certificate_date' => (string) get_post_meta($id, '_donor_certificate_date', true),
 ];
 Schrauger\DonorThankYou\save_pangolin_meta_box($id);
-echo (string) get_transient('donor_pangolin_error_' . $user->ID);
+ob_start();
+Schrauger\DonorThankYou\pangolin_error_notice();
+echo ob_get_clean();
 PHP
 }
 
@@ -890,6 +892,7 @@ PHP
 	create_message "Itest Blank Serial" "$(next_ref)" --form-string "pangolin_serial=" --form-string "pangolin=false"
 	assert_eq "a blank serial is treated as not given" "201" "$STATUS"
 	assert_eq "and gives none" "null" "$(json_field pangolin_serial)"
+	local blank; blank="$(json_field token)"
 	create_message "Itest Taken Serial" "$(next_ref)" --form-string "pangolin_serial=9500"
 	assert_eq "a serial in use elsewhere is refused" "409" "$STATUS"
 	http PATCH "$API/messages/$known" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin_serial":9500,"pangolin":true}'
@@ -904,7 +907,13 @@ PHP
 	assert_eq "an editor cannot change a serial" "9500" "$(serial_of "$known_id")"
 	editor_save_serial "$known_id" itest_admin 9000 >/dev/null
 	assert_eq "an administrator cannot take a serial another message has" "9500" "$(serial_of "$known_id")"
-	assert_match "and is told why" "belongs to another message" "$(editor_save_serial "$known_id" itest_admin 9000)"
+	local notice owner_id; notice="$(editor_save_serial "$known_id" itest_admin 9000)"
+	assert_match "and is told why" "belongs to another message" "$notice"
+	owner_id="$(wp_cli post list --post_type=donor_message --meta_key=_donor_pangolin_serial --meta_value=9000 --field=ID --post_status=any)"
+	assert_match "with a link to the message that has it" "post\.php\?post=$owner_id&(amp;|#038;)?action=edit" "$notice"
+	assert_match "and to that message's page" "thank-you/?\?donorid=$first" "$notice"
+	assert_match "a serial taken when first given also links its owner" "post\.php\?post=$owner_id" \
+		"$(editor_save_serial "$(wp_cli post list --post_type=donor_message --meta_key=_donor_token --meta_value="$blank" --field=ID --post_status=any)" itest_admin 9000)"
 	editor_save_serial "$known_id" itest_admin 9700 >/dev/null
 	assert_eq "an administrator can change a serial" "9700" "$(serial_of "$known_id")"
 	assert_eq "a changed serial above the next one moves the next one past it" "9701" "$(wp_cli option get donor_next_pangolin_serial)"
