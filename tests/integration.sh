@@ -368,7 +368,7 @@ t_api_auth() {
 	echo "API authentication"
 	api_users
 	local token="0123456789abcdef0123456789abcdef" route method path
-	for route in "POST /messages" "GET /messages/$token" "PATCH /messages/$token" "POST /messages/$token" "POST /messages/$token/pdf"; do
+	for route in "POST /messages" "GET /messages" "GET /messages/$token" "PATCH /messages/$token" "POST /messages/$token" "POST /messages/$token/pdf"; do
 		method="${route% *}"; path="${route#* }"
 		http "$method" "$API$path"
 		assert_eq "anonymous is refused: ${route/$token/{token\}}" "401" "$STATUS"
@@ -809,13 +809,76 @@ t_changed_links() {
 	assert_eq "a message with one untracked link reports it" "${L_URL[double]}" "$(json_field pdf_url)"
 }
 
+t_pangolin() {
+	echo "certificate date, pangolin serial and NFC records"
+	api_users
+	local saved first second third id
+	saved="$(wp_cli option get donor_next_pangolin_serial)"
+	wp_cli option update donor_next_pangolin_serial 9000 >/dev/null
+
+	create_message "Itest Pangolin" "$(next_ref)" --form-string "certificate_date=2026-12-05" --form-string "pangolin=true"
+	assert_eq "a message with a pangolin is created" "201" "$STATUS"
+	assert_eq "it gets the next serial, padded to 8" "00009000" "$(json_field pangolin_serial)"
+	assert_eq "the certificate date is kept" "2026-12-05" "$(json_field certificate_date)"
+	assert_eq "pangolin is reported" "true" "$(json_field pangolin)"
+	assert_match "the edit link is given" "/wp-admin/post\.php\?post=[0-9]+&action=edit" "$(json_field edit_url)"
+	assert_eq "the next serial moves on" "9001" "$(wp_cli option get donor_next_pangolin_serial)"
+	first="$(json_field token)"; id="$(json_field id)"
+
+	create_message "Itest No Pangolin" "$(next_ref)"
+	assert_eq "a message without a pangolin has no serial" "null" "$(json_field pangolin_serial)"
+	assert_eq "and no certificate date" "null" "$(json_field certificate_date)"
+	second="$(json_field token)"
+
+	http PATCH "$API/messages/$second" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin":true,"certificate_date":"2026-12-06"}'
+	assert_eq "pangolin alone is a valid update" "200" "$STATUS"
+	assert_eq "an update that adds a pangolin gives a serial" "00009001" "$(json_field pangolin_serial)"
+	assert_eq "an update sets the certificate date" "2026-12-06" "$(json_field certificate_date)"
+
+	http PATCH "$API/messages/$first" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin":false}'
+	assert_eq "clearing the pangolin keeps the serial" "00009000" "$(json_field pangolin_serial)"
+	http PATCH "$API/messages/$first" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"pangolin":true}'
+	assert_eq "setting it again does not give a new serial" "00009000" "$(json_field pangolin_serial)"
+
+	http PATCH "$API/messages/$first" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"certificate_date":"2026-02-30"}'
+	assert_eq "an impossible date is refused" "400" "$STATUS"
+	http PATCH "$API/messages/$first" -u "$SERVICE_AUTH" -H 'Content-Type: application/json' -d '{"certificate_date":"05/12/2026"}'
+	assert_eq "a date in another format is refused" "400" "$STATUS"
+	create_message "Itest Bad Date" "$(next_ref)" --form-string "certificate_date=tomorrow"
+	assert_eq "create refuses a bad date before storing anything" "400" "$STATUS"
+
+	wp_cli option update donor_next_pangolin_serial 9000 >/dev/null
+	create_message "Itest Lowered" "$(next_ref)" --form-string "pangolin=1"
+	assert_eq "a lowered next serial skips numbers in use" "00009002" "$(json_field pangolin_serial)"
+	third="$(json_field id)"
+
+	assert_eq "NFC records are the URL, serial and date, in order" \
+		"URL|$WP_URL/thank-you?donorid=$first;Text|Serial number: 00009000;Text|Certificate date: 2026-12-05" \
+		"$(wp_php "$id" "$first" <<'PHP'
+<?php
+$records = Schrauger\DonorThankYou\nfc_records((int) $args[0], Schrauger\DonorThankYou\page_url($args[1]));
+echo implode(';', array_map(static fn($r) => $r['type'] . '|' . $r['value'], $records));
+PHP
+)"
+
+	http GET "$WP_URL/thank-you/?donorid=$first"
+	assert_no_match "the public page never shows the serial" "00009000" "$BODY"
+
+	http GET "$API/messages?page=1" -u "$SERVICE_AUTH"
+	assert_eq "the list answers" "200" "$STATUS"
+	assert_match "the list includes the new messages with their serials" "\"id\":$third,.*\"pangolin_serial\":\"00009002\"" "$BODY"
+	assert_match "the list reports totals" "^[0-9]+$" "$(header X-WP-Total)"
+
+	wp_cli option update donor_next_pangolin_serial "${saved:-35}" >/dev/null
+}
+
 # ---- main ------------------------------------------------------------------
 
 guard_local_site
 trap cleanup EXIT
 sweep
 
-ALL_SLICES="backfill anonymous_exposure token_requests api_auth api_create pdf_rejection idempotency read_update reissue changed_links admin_uploads"
+ALL_SLICES="backfill anonymous_exposure token_requests api_auth api_create pdf_rejection idempotency read_update reissue changed_links admin_uploads pangolin"
 for slice in ${*:-$ALL_SLICES}; do
 	"t_$slice"
 	sweep

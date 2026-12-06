@@ -19,8 +19,9 @@ Base path: `/wp-json/donor-thank-you/v1`
 | Route | Purpose |
 |---|---|
 | `POST /messages` | Create a Donor Message (multipart) |
+| `GET /messages?page=N` | List every Donor Message, 100 a page, oldest first |
 | `GET /messages/{token}` | Fetch one |
-| `PATCH` or `POST /messages/{token}` | Update `name` or `content` |
+| `PATCH` or `POST /messages/{token}` | Update `name`, `content`, `certificate_date` or `pangolin` |
 | `POST /messages/{token}/pdf` | Reissue the Certificate (multipart) |
 
 `POST` is accepted for updates because some shared-host firewalls block `PATCH`. PHP only parses multipart bodies on `POST`, so send JSON with `PATCH`.
@@ -45,6 +46,8 @@ Keep the password in the API client's credential store. Apache must pass the `Au
 | `filename_base` | Yes | Readable start of the filename, capped at 80 characters |
 | `external_ref` | Yes | The External Reference, up to 191 characters |
 | `content` | No | HTML placed above the certificate link |
+| `certificate_date` | No | `YYYY-MM-DD`, shown in the editor's NFC records |
+| `pangolin` | No | `true` when the adoption comes with a 3D-printed pangolin; gives the message a serial number |
 
 ```sh
 curl -u 'donor-api:APPLICATION_PASSWORD' \
@@ -63,9 +66,15 @@ The response is `201` for a new Donor Message:
   "token": "TOKEN",
   "page_url": "https://example.org/thank-you?donorid=TOKEN",
   "pdf_url": "https://example.org/wp-content/uploads/YYYY/MM/Donor-Name-Adoption-Certificate-TOKEN.pdf",
-  "created": true
+  "created": true,
+  "certificate_date": "2026-12-05",
+  "pangolin": true,
+  "pangolin_serial": "00000035",
+  "edit_url": "https://example.org/wp-admin/post.php?post=123&action=edit"
 }
 ```
+
+Every answer about a message carries the last four fields; `certificate_date` and `pangolin_serial` are `null` when unset.
 
 Retries are safe. A request repeating an `external_ref` returns the existing record with `200` and `"created": false`, ignores the rest of the payload, and never creates a duplicate. This holds even if the record was later trashed. New records publish immediately.
 
@@ -98,6 +107,12 @@ curl -u 'donor-api:APPLICATION_PASSWORD' \
 ```
 
 The new Certificate is named `<base>-<token>-r2.pdf`, then `-r3`, so browsers cannot serve a cached copy. Send `filename_base` to change the base; otherwise it comes from the current Certificate. The token and Donor Link do not change. The earlier Certificate is kept, unlinked, and still opens at its old URL.
+
+### Pangolin serial numbers and the NFC tag
+
+A message gets a serial number the first time it is saved with a pangolin, through the API or the editor's **Has a 3D-printed pangolin** box. Serials come from **Donor Messages → Pangolin serials** (default 35, because 1 to 34 were written by hand), are never reused, and stay if the box is later cleared. Numbers already in use are skipped if the setting is lowered.
+
+The editor's **Pangolin and NFC tag** box lists the three records for the pangolin's tag, with copy buttons: the page link (URL record), `Serial number: 00000035` and `Certificate date: 2026-12-05` (text records). None of this appears on the public page. NFC Tools cannot be opened with records already filled in, so they are copied across.
 
 ### PDF rules
 
