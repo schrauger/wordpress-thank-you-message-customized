@@ -40,7 +40,8 @@ function pangolin_serial(int $post_id): int {
 
 /**
  * Gives the message a serial the first time it has a pangolin. A serial, once
- * given, is never changed or reused, even if the pangolin flag is cleared.
+ * given, stays even if the pangolin flag is cleared; only an administrator can
+ * change it, in the editor (change_serial).
  *
  * @return int|\WP_Error The serial.
  */
@@ -82,6 +83,34 @@ function assign_known_serial(int $post_id, int $serial) {
     }
     if ($existing > 0) {
         return new \WP_Error('donor_serial_fixed', \sprintf('This message already has serial %s, which cannot be changed.', format_serial($existing)), ['status' => 409]);
+    }
+
+    return with_lock('pangolin-serial', 15, static function () use ($post_id, $serial) {
+        $owner = find_message_by_meta(META_PANGOLIN_SERIAL, (string) $serial, \array_keys(\get_post_stati()));
+        if ($owner && $owner !== $post_id) {
+            return new \WP_Error('donor_serial_taken', \sprintf('Serial %s belongs to another message.', format_serial($serial)), ['status' => 409]);
+        }
+
+        \update_post_meta($post_id, META_PANGOLIN_SERIAL, $serial);
+        \update_post_meta($post_id, META_HAS_PANGOLIN, '1');
+        if (next_serial() <= $serial) {
+            \update_option(OPTION_NEXT_SERIAL, $serial + 1, false);
+        }
+
+        return true;
+    });
+}
+
+/**
+ * An administrator's correction of a message's serial, for example to match the
+ * number written on its tag. No two messages share one; the old number is free
+ * again afterwards.
+ *
+ * @return true|\WP_Error
+ */
+function change_serial(int $post_id, int $serial) {
+    if (pangolin_serial($post_id) === $serial) {
+        return true;
     }
 
     return with_lock('pangolin-serial', 15, static function () use ($post_id, $serial) {
@@ -223,7 +252,13 @@ function render_pangolin_meta_box(\WP_Post $post) {
         <label for="donor_certificate_date"><?php \esc_html_e('Certificate date', 'donor-thank-you'); ?></label><br>
         <input type="date" id="donor_certificate_date" name="donor_certificate_date" value="<?php echo \esc_attr($date); ?>">
     </p>
-    <?php if ('' !== $serial) : ?>
+    <?php if ('' !== $serial && \current_user_can('manage_options')) : ?>
+        <p>
+            <label for="donor_pangolin_serial"><?php \esc_html_e('Serial number', 'donor-thank-you'); ?></label><br>
+            <input type="text" inputmode="numeric" id="donor_pangolin_serial" name="donor_pangolin_serial" value="<?php echo \esc_attr($serial); ?>" style="width:100%">
+            <span class="description"><?php \esc_html_e('Administrators only. Change it only to match the number on the tag. Then update Pangolin serial on the Adoption in NocoDB to match.', 'donor-thank-you'); ?></span>
+        </p>
+    <?php elseif ('' !== $serial) : ?>
         <p><?php \esc_html_e('Serial number:', 'donor-thank-you'); ?> <strong><?php echo \esc_html($serial); ?></strong></p>
     <?php else : ?>
         <p>
@@ -282,6 +317,18 @@ function save_pangolin_meta_box($post_id) {
     $date  = clean_certificate_date(\wp_unslash($_POST['donor_certificate_date'] ?? ''));
     $typed = \trim(\sanitize_text_field(\wp_unslash($_POST['donor_pangolin_serial'] ?? '')));
     $known = \preg_match('/^\d{1,' . SERIAL_DIGITS . '}$/', $typed) && (int) $typed > 0 ? (int) $typed : null;
+
+    // A message that has a serial: only an administrator's typed number changes it.
+    if (pangolin_serial((int) $post_id) > 0) {
+        if (null !== $known && \current_user_can('manage_options')) {
+            $changed = change_serial((int) $post_id, $known);
+            if (\is_wp_error($changed)) {
+                \set_transient('donor_pangolin_error_' . \get_current_user_id(), $changed->get_error_message(), 60);
+            }
+        }
+        $known = null;
+    }
+
     $saved = apply_pangolin_details((int) $post_id, $date, !empty($_POST['donor_has_pangolin']) || null !== $known, $known);
     if (\is_wp_error($saved)) {
         \set_transient('donor_pangolin_error_' . \get_current_user_id(), $saved->get_error_message(), 60);
